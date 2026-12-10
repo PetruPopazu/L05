@@ -12,7 +12,7 @@ PlantUML sources of the diagrams: [`docs/diagrams/`](docs/diagrams/) (`architect
 
 ## Architecture
 
-![App Dashboard](./assets/DormLink_Architecture-vf.png)
+![App Dashboard](./DormLink_Architecture-vf.png)
 
 The browser loads the SPA from `frontend`, then calls the `backend` API directly (URL baked in at build time via `VITE_API_URL`).
 The backend validates input (zod), authenticates with a JWT (Bearer header or `dormlink_token` HttpOnly cookie; passwords hashed with argon2id),

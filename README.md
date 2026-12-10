@@ -12,19 +12,7 @@ PlantUML sources of the diagrams: [`docs/diagrams/`](docs/diagrams/) (`architect
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    U["Browser<br/>(Student / Admin / Maintenance)"]
-    subgraph DC["Docker Compose network"]
-        FE["frontend<br/>React + Vite :5173"]
-        BE["backend<br/>Express REST API :4000 /api/v1"]
-        DB[("db<br/>PostgreSQL 16 :5432")]
-    end
-    U -- "HTTP (static SPA)" --> FE
-    U -- "REST/JSON + JWT" --> BE
-    BE -- "SQL (pg pool)" --> DB
-    INIT["db/init.sql"] -. "first start" .-> DB
-```
+![App Dashboard](./assets/DormLink_Architecture-vf.png)
 
 The browser loads the SPA from `frontend`, then calls the `backend` API directly (URL baked in at build time via `VITE_API_URL`).
 The backend validates input (zod), authenticates with a JWT (Bearer header or `dormlink_token` HttpOnly cookie; passwords hashed with argon2id),

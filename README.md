@@ -12,7 +12,7 @@ PlantUML sources of the diagrams: [`docs/diagrams/`](docs/diagrams/) (`architect
 
 ## Architecture
 
-![App Dashboard](./DormLink_Architecture-vf.png)
+![App Dashboard](./docs/pngs/DormLink_Architecture-vf.png)
 
 The browser loads the SPA from `frontend`, then calls the `backend` API directly (URL baked in at build time via `VITE_API_URL`).
 The backend validates input (zod), authenticates with a JWT (Bearer header or `dormlink_token` HttpOnly cookie; passwords hashed with argon2id),
@@ -139,89 +139,55 @@ Created on the first backend start. Password for all: **`DormLink2026!`**
 Base URL `http://localhost:4000/api/v1` · JSON · auth via `Authorization: Bearer <token>` (or the `dormlink_token` cookie).
 Errors: `{ "error": "message" }`; validation errors (`400`) add `"details": { "<field>": [...] }`. Other codes: `401` no/invalid token, `403` wrong role, `404`, `409` conflict, `500`.
 
-### Health and auth
+### Health
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/health` | none | DB check → `200 {status:"ok"}` or `503` |
-| POST | `/auth/register` | public | Body: `email`, `password` (8–128), `fullName` (2–120), `role` (default `STUDENT`), `dormitoryComplex` (`REGIE`\|`LEU`), `dormitoryBuilding`, `roomNumber?` → `201 { token, user }` + cookie; `409` if the email exists |
-| POST | `/auth/login` | public | Body: `email`, `password` → `200 { token, user }` + cookie; `401` for unknown email or wrong password |
-| POST | `/auth/logout` | public | Clears the cookie |
-| GET | `/auth/me` | any user | `200 { user }` |
+| GET | `/health` | none | Checks DB connectivity. `200 {status:"ok", service, timestamp}` or `503 {status:"degraded"}` |
+
+### Auth service (`/auth`)
+
+| Method | Path | Auth / role | Request body | Response |
+|---|---|---|---|---|
+| POST | `/auth/register` | public | `email` (valid, ≤255, lower-cased), `password` (8–128), `fullName` (2–120), `role` (`STUDENT`\|`ADMIN`\|`MAINTENANCE`, default `STUDENT`), `dormitoryComplex` (`REGIE`\|`LEU`), `dormitoryBuilding` (1–50), `roomNumber` (optional, ≤20) | `201 { token, user }` + sets `dormlink_token` cookie. `409` if the email exists |
+| POST | `/auth/login` | public | `email`, `password` | `200 { token, user }` + cookie. `401 "Invalid email or password."` for unknown email *or* wrong password |
+| POST | `/auth/logout` | public | – | `200 { message }`, clears the cookie |
+| GET | `/auth/me` | any authenticated | – | `200 { user }` (the JWT payload) |
 
 `user` = `{ id, email, fullName, role, dormitoryComplex, dormitoryBuilding }`.
 
-### Study rooms and reservations
+### Study rooms service (`/rooms`) – US-01
 
-| Method | Path | Role | Description |
+| Method | Path | Auth / role | Description |
 |---|---|---|---|
-| GET | `/rooms` | STUDENT, ADMIN | Active rooms → `{ rooms: [{ id, name, dormitory_complex, dormitory_building, floor, capacity, opening_time, closing_time }] }` |
-| GET | `/rooms/:id/schedule` | STUDENT, ADMIN | Occupancy: upcoming `CONFIRMED` reservations → `{ schedule: [{ id, start_time, end_time, status, reserved_by }] }` |
-| POST | `/reservations` | STUDENT | Body `{ roomId, startTime, endTime }` (ISO-8601 with offset) → `201 { reservation }`. Rules: end after start, starts in the future, max 4 h, room active, same day and within opening hours (Europe/Bucharest), no overlap with a `CONFIRMED` reservation (`409`) |
-| GET | `/reservations/my` | STUDENT | Own reservations |
-| GET | `/reservations` | ADMIN | All reservations with student details |
-| DELETE | `/reservations/:id` | STUDENT | Cancel own, not-yet-started reservation (`403` / `400` otherwise) |
+| GET | `/rooms` | `STUDENT`, `ADMIN` | Active study rooms ordered by complex, building, name → `{ rooms: [{ id, name, dormitory_complex, dormitory_building, floor, capacity, opening_time, closing_time }] }` |
+| GET | `/rooms/:id/schedule` | `STUDENT`, `ADMIN` | Occupancy of one room: upcoming `CONFIRMED` reservations (`end_time >= now`), ordered by start → `{ schedule: [{ id, start_time, end_time, status, reserved_by }] }`. `400` bad id, `404` unknown room |
 
-### Tickets
+### Reservations service (`/reservations`)
 
-| Method | Path | Role | Description |
-|---|---|---|---|
-| POST | `/tickets` | any user | Body: `title` (4–150), `description` (10–2000), `category` (`PLUMBING`\|`ELECTRICAL`\|`FURNITURE`\|`INTERNET`\|`CLEANING`\|`OTHER`), `customCategory` (required for `OTHER`), `location`, `priority` (`LOW`\|`MEDIUM`\|`HIGH`\|`URGENT`, default `MEDIUM`) → `201 { ticket }` |
-| GET | `/tickets` | any user | STUDENT: own tickets; ADMIN / MAINTENANCE: all. Each ticket includes `comments[]` |
-| PATCH | `/tickets/:id/status` | ADMIN, MAINTENANCE | Body `{ status }`. Allowed: `OPEN`→`IN_PROGRESS`/`CLOSED`, `IN_PROGRESS`→`RESOLVED`/`OPEN`, `RESOLVED`→`CLOSED`/`IN_PROGRESS`; `CLOSED` is final (`400` otherwise) |
-| POST | `/tickets/:id/comments` | ADMIN, MAINTENANCE | Body `{ body }` (1–1500) → `201 { comment }` |
+| Method | Path | Auth / role | Request | Response / rules |
+|---|---|---|---|---|
+| POST | `/reservations` | `STUDENT` | `{ roomId, startTime, endTime }` (ISO-8601 with offset) | `201 { reservation }`. Rules: end > start; must start in the future; **max 4 h**; room must exist & be active; must be on **one day** and within the room's opening hours (Europe/Bucharest time); **no overlap** with another `CONFIRMED` reservation of the room (`409`). Runs in a transaction with a `FOR UPDATE` lock on the room row |
+| GET | `/reservations/my` | `STUDENT` | – | `{ reservations }` of the current user (with room name/complex/building) |
+| GET | `/reservations` | `ADMIN` | – | `{ reservations }` of all users, incl. student name, email, complex, building, room |
+| DELETE | `/reservations/:id` | `STUDENT` | – | Cancels (status → `CANCELLED`) → `200 { reservation }`. `403` if not your own, `400` if already cancelled or already started, `404` unknown |
+
+### Tickets service (`/tickets`)
+
+| Method | Path | Auth / role | Request | Response / rules |
+|---|---|---|---|---|
+| POST | `/tickets` | any authenticated | `title` (4–150), `description` (10–2000), `category` (`PLUMBING`\|`ELECTRICAL`\|`FURNITURE`\|`INTERNET`\|`CLEANING`\|`OTHER`), `customCategory` (**required when** category is `OTHER`, ≤100; ignored otherwise), `location` (2–150), `priority` (`LOW`\|`MEDIUM`\|`HIGH`\|`URGENT`, default `MEDIUM`) | `201 { ticket }` (status `OPEN`) |
+| GET | `/tickets` | any authenticated | – | `STUDENT`: only own tickets; `ADMIN`/`MAINTENANCE`: all tickets. Each ticket includes creator info and its `comments[]` |
+| PATCH | `/tickets/:id/status` | `ADMIN`, `MAINTENANCE` | `{ status }` | `200 { ticket }`. Allowed transitions below; same status → no-op `200`; invalid → `400`; unknown id → `404` |
+| POST | `/tickets/:id/comments` | `ADMIN`, `MAINTENANCE` | `{ body }` (1–1500) | `201 { comment: { id, ticket_id, body, created_at, author_name, author_role } }` |
+
+**Ticket status workflow**
+
+![App Dashboard](./docs/pngs/DormLink_Ticket_States.png)
 
 ## Data model
 
-```mermaid
-erDiagram
-    users ||--o{ reservations : makes
-    study_rooms ||--o{ reservations : "is booked in"
-    users ||--o{ tickets : creates
-    tickets ||--o{ ticket_comments : has
-    users ||--o{ ticket_comments : writes
-
-    users {
-        uuid id PK
-        varchar email UK
-        text password_hash
-        varchar full_name
-        varchar role
-        varchar dormitory_complex
-        varchar dormitory_building
-        varchar room_number
-    }
-    study_rooms {
-        uuid id PK
-        varchar name
-        int capacity
-        time opening_time
-        time closing_time
-        bool is_active
-    }
-    reservations {
-        uuid id PK
-        uuid user_id FK
-        uuid room_id FK
-        timestamptz start_time
-        timestamptz end_time
-        varchar status
-    }
-    tickets {
-        uuid id PK
-        uuid creator_id FK
-        varchar title
-        varchar category
-        varchar priority
-        varchar status
-    }
-    ticket_comments {
-        uuid id PK
-        uuid ticket_id FK
-        uuid author_id FK
-        text body
-    }
-```
+![App Dashboard](./docs/pngs/DormLink_ERD.png)
 
 ## Testing
 
